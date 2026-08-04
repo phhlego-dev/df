@@ -1,0 +1,619 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+<title>체중 · 식단 · 운동 기록부</title>
+
+<!-- Add-to-home-screen / app-like behavior -->
+<meta name="mobile-web-app-capable" content="yes" />
+<meta name="apple-mobile-web-app-capable" content="yes" />
+<meta name="apple-mobile-web-app-status-bar-style" content="default" />
+<meta name="apple-mobile-web-app-title" content="체중기록부" />
+<meta name="theme-color" content="#20261F" />
+<link rel="manifest" href="manifest.json" />
+<link rel="icon" href="data:,">
+
+<script crossorigin src="https://unpkg.com/react@18/umd/react.production.min.js"></script>
+<script crossorigin src="https://unpkg.com/react-dom@18/umd/react-dom.production.min.js"></script>
+<script crossorigin src="https://unpkg.com/prop-types@15/prop-types.min.js"></script>
+<script crossorigin src="https://unpkg.com/recharts@2/umd/Recharts.js"></script>
+<script crossorigin src="https://unpkg.com/@babel/standalone/babel.min.js"></script>
+
+<style>
+  html, body { margin: 0; padding: 0; background: #FFFFFF; height: 100%; }
+  #root { min-height: 100%; }
+</style>
+</head>
+<body>
+<div id="root"></div>
+
+<script>
+// ---- localStorage-backed polyfill of the window.storage API ----
+window.storage = {
+  async get(key, shared) {
+    const raw = localStorage.getItem("trk:" + key);
+    if (raw === null) throw new Error("key not found: " + key);
+    return { key, value: raw, shared: !!shared };
+  },
+  async set(key, value, shared) {
+    localStorage.setItem("trk:" + key, value);
+    return { key, value, shared: !!shared };
+  },
+  async delete(key, shared) {
+    localStorage.removeItem("trk:" + key);
+    return { key, deleted: true, shared: !!shared };
+  },
+  async list(prefix, shared) {
+    const p = "trk:" + (prefix || "");
+    const keys = Object.keys(localStorage)
+      .filter((k) => k.startsWith(p))
+      .map((k) => k.slice(4));
+    return { keys, prefix: prefix || null, shared: !!shared };
+  },
+};
+</script>
+
+<script type="text/babel" data-presets="react">
+const { useState, useEffect, useMemo } = React;
+const {
+  ResponsiveContainer,
+  LineChart,
+  Line,
+  XAxis,
+  YAxis,
+  CartesianGrid,
+  Tooltip,
+} = Recharts;
+
+// ---- tiny inline icon components (no external icon library needed) ----
+function Plus({ size = 16 }) {
+  return (
+    <svg width={size} height={size} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round">
+      <line x1="12" y1="5" x2="12" y2="19" />
+      <line x1="5" y1="12" x2="19" y2="12" />
+    </svg>
+  );
+}
+function Trash2({ size = 15 }) {
+  return (
+    <svg width={size} height={size} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+      <polyline points="3 6 5 6 21 6" />
+      <path d="M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6" />
+      <path d="M10 11v6" /><path d="M14 11v6" />
+      <path d="M9 6V4a1 1 0 0 1 1-1h4a1 1 0 0 1 1 1v2" />
+    </svg>
+  );
+}
+
+const FONTS_CSS = `
+@import url('https://fonts.googleapis.com/css2?family=Space+Grotesk:wght@500;700&family=Inter:wght@400;500;600&family=IBM+Plex+Mono:wght@400;500;600&display=swap');
+
+.ledger-root {
+  --paper: #FFFFFF;
+  --paper-line: #E7E7E2;
+  --ink: #20261F;
+  --ink-soft: #5B6259;
+  --teal: #2F6F62;
+  --teal-soft: #E1EBE6;
+  --amber: #A9762F;
+  --amber-soft: #F2E8D8;
+  --coral: #B6503C;
+  --coral-soft: #F3E3DE;
+  font-family: 'Inter', sans-serif;
+  color: var(--ink);
+  background-color: var(--paper);
+  min-height: 100%;
+  padding: 0;
+}
+.ledger-display { font-family: 'Space Grotesk', sans-serif; }
+.ledger-mono { font-family: 'IBM Plex Mono', monospace; }
+.flex { display: flex; }
+.flex-col { flex-direction: column; }
+.flex-wrap { flex-wrap: wrap; }
+.items-center { align-items: center; }
+.items-end { align-items: flex-end; }
+.justify-end { justify-content: flex-end; }
+.gap-1 { gap: 4px; }
+.gap-1\\.5 { gap: 6px; }
+.gap-2 { gap: 8px; }
+.gap-3 { gap: 12px; }
+.gap-4 { gap: 16px; }
+.p-3 { padding: 12px; }
+.px-1 { padding-left: 4px; padding-right: 4px; }
+.mb-2 { margin-bottom: 8px; }
+
+.tab-btn {
+  font-family: 'Space Grotesk', sans-serif;
+  font-weight: 700;
+  letter-spacing: 0.02em;
+  border: 1.5px solid var(--ink);
+  border-bottom: none;
+  padding: 10px 18px 8px;
+  border-radius: 8px 8px 0 0;
+  background: var(--paper);
+  color: var(--ink-soft);
+  cursor: pointer;
+  position: relative;
+  top: 1px;
+  transition: background 0.15s ease, color 0.15s ease;
+}
+.tab-btn.active { background: var(--ink); color: var(--paper); }
+.tab-btn:hover:not(.active) { background: #DEDED2; }
+
+.panel { border: 1.5px solid var(--ink); border-radius: 0 8px 8px 8px; background: #FFFFFF; }
+
+.field {
+  border: 1.3px solid var(--ink-soft);
+  border-radius: 6px;
+  background: #FFFFFF;
+  padding: 8px 10px;
+  font-family: 'IBM Plex Mono', monospace;
+  font-size: 13.5px;
+  color: var(--ink);
+  outline: none;
+  width: 100%;
+  box-sizing: border-box;
+}
+.field:focus { border-color: var(--ink); box-shadow: 0 0 0 2px rgba(32,38,31,0.08); }
+
+.add-btn {
+  font-family: 'Space Grotesk', sans-serif;
+  font-weight: 700;
+  background: var(--ink);
+  color: var(--paper);
+  border: none;
+  border-radius: 6px;
+  padding: 9px 14px;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  cursor: pointer;
+  transition: opacity 0.15s ease;
+  white-space: nowrap;
+}
+.add-btn:hover { opacity: 0.85; }
+.add-btn:disabled { opacity: 0.4; cursor: not-allowed; }
+
+.entry-row { display: flex; align-items: center; gap: 10px; padding: 9px 4px; border-bottom: 1px solid var(--paper-line); }
+.entry-row:last-child { border-bottom: none; }
+.idx { font-family: 'IBM Plex Mono', monospace; font-size: 11px; color: var(--ink-soft); width: 22px; flex-shrink: 0; }
+.del-btn { background: none; border: none; cursor: pointer; color: var(--ink-soft); padding: 4px; border-radius: 4px; flex-shrink: 0; transition: color 0.15s ease, background 0.15s ease; }
+.del-btn:hover { color: var(--coral); background: var(--coral-soft); }
+
+.stat-card { border: 1.5px solid var(--ink); border-radius: 8px; padding: 12px 14px; background: #FFFFFF; }
+.stat-label { font-family: 'IBM Plex Mono', monospace; font-size: 10.5px; letter-spacing: 0.06em; text-transform: uppercase; color: var(--ink-soft); }
+.stat-value { font-family: 'Space Grotesk', sans-serif; font-weight: 700; font-size: 22px; margin-top: 2px; }
+
+.range-btn {
+  font-family: 'IBM Plex Mono', monospace;
+  font-size: 11px;
+  font-weight: 600;
+  padding: 4px 10px;
+  border-radius: 20px;
+  border: 1.2px solid var(--ink-soft);
+  background: transparent;
+  color: var(--ink-soft);
+  cursor: pointer;
+  transition: background 0.15s ease, color 0.15s ease, border-color 0.15s ease;
+}
+.range-btn.active { background: var(--ink); border-color: var(--ink); color: var(--paper); }
+.range-btn:hover:not(.active) { border-color: var(--ink); color: var(--ink); }
+
+.empty-state {
+  font-family: 'IBM Plex Mono', monospace;
+  font-size: 12.5px;
+  color: var(--ink-soft);
+  padding: 18px 4px;
+  text-align: center;
+  border: 1px dashed var(--paper-line);
+  border-radius: 6px;
+}
+.tag { font-family: 'IBM Plex Mono', monospace; font-size: 10.5px; padding: 2px 7px; border-radius: 20px; flex-shrink: 0; }
+`;
+
+// Imported from the user's Google Calendar (2026-06-02 ~ 2026-08-04)
+const CALENDAR_WEIGHT_IMPORT = [
+  ["2026-06-02", 108.5], ["2026-06-03", 107.8], ["2026-06-04", 107.5], ["2026-06-05", 107.4],
+  ["2026-06-06", 107.6], ["2026-06-07", 106.7], ["2026-06-08", 106.9], ["2026-06-09", 107.1],
+  ["2026-06-10", 106.4], ["2026-06-11", 105.2], ["2026-06-12", 105.1], ["2026-06-13", 105.4],
+  ["2026-06-14", 106.5], ["2026-06-15", 107.1], ["2026-06-16", 106.3], ["2026-06-17", 106.5],
+  ["2026-06-18", 106.1], ["2026-06-19", 106.3], ["2026-06-20", 106.9], ["2026-06-21", 105.9],
+  ["2026-06-22", 105.4], ["2026-06-23", 105.0], ["2026-06-24", 103.9], ["2026-06-25", 104.6],
+  ["2026-06-26", 104.2], ["2026-06-27", 104.4], ["2026-06-28", 104.4], ["2026-06-29", 104.4],
+  ["2026-06-30", 104.9], ["2026-07-01", 103.8], ["2026-07-02", 103.7], ["2026-07-03", 103.1],
+  ["2026-07-04", 103.5], ["2026-07-05", 103.6], ["2026-07-06", 103.0], ["2026-07-07", 102.9],
+  ["2026-07-08", 102.6], ["2026-07-09", 102.4], ["2026-07-10", 101.9], ["2026-07-11", 101.5],
+  ["2026-07-12", 102.5], ["2026-07-13", 103.3], ["2026-07-14", 102.2], ["2026-07-15", 102.5],
+  ["2026-07-16", 102.4], ["2026-07-17", 101.9], ["2026-07-18", 101.6], ["2026-07-19", 101.2],
+  ["2026-07-20", 101.4], ["2026-07-21", 101.4], ["2026-07-22", 102.1], ["2026-07-23", 101.9],
+  ["2026-07-24", 101.4], ["2026-07-25", 102.0], ["2026-07-26", 101.4], ["2026-07-27", 102.4],
+  ["2026-07-28", 102.2], ["2026-07-29", 101.6], ["2026-07-30", 102.0], ["2026-07-31", 101.6],
+  ["2026-08-01", 101.6], ["2026-08-02", 101.2], ["2026-08-03", 101.0], ["2026-08-04", 100.5],
+].map(([date, weight]) => ({ date, weight }));
+
+const todayStr = () => new Date().toISOString().slice(0, 10);
+const isSunday = (dateStr) => new Date(dateStr + "T00:00:00").getDay() === 0;
+
+function WeightDot(props) {
+  const { cx, cy, payload } = props;
+  if (cx == null || cy == null) return null;
+  const sunday = isSunday(payload.date);
+  return <circle cx={cx} cy={cy} r={sunday ? 4.2 : 3.5} fill={sunday ? "var(--coral)" : "var(--teal)"} stroke="none" />;
+}
+
+const fmtDate = (d) => {
+  const dt = new Date(d + "T00:00:00");
+  return `${dt.getMonth() + 1}.${dt.getDate()}`;
+};
+
+const MEAL_OPTIONS = ["아침", "점심", "저녁", "간식"];
+const MEAL_COLOR = {
+  아침: { bg: "var(--teal-soft)", fg: "var(--teal)" },
+  점심: { bg: "var(--amber-soft)", fg: "var(--amber)" },
+  저녁: { bg: "var(--coral-soft)", fg: "var(--coral)" },
+  간식: { bg: "#E7E4F0", fg: "#5E4E8C" },
+};
+
+function useStoredList(key) {
+  const [items, setItems] = useState([]);
+  const [loaded, setLoaded] = useState(false);
+
+  useEffect(() => {
+    (async () => {
+      try {
+        const res = await window.storage.get(key, false);
+        setItems(res ? JSON.parse(res.value) : []);
+      } catch (e) {
+        setItems([]);
+      } finally {
+        setLoaded(true);
+      }
+    })();
+  }, [key]);
+
+  const persist = async (next) => {
+    setItems(next);
+    try {
+      await window.storage.set(key, JSON.stringify(next), false);
+    } catch (e) {
+      console.error("storage save failed", e);
+    }
+  };
+
+  return [items, persist, loaded];
+}
+
+function StatCard({ label, value, accent }) {
+  return (
+    <div className="stat-card">
+      <div className="stat-label">{label}</div>
+      <div className="stat-value ledger-mono" style={accent ? { color: accent } : undefined}>{value}</div>
+    </div>
+  );
+}
+
+function WeightTab() {
+  const [entries, persist, loaded] = useStoredList("weight-log");
+  const [date, setDate] = useState(todayStr());
+  const [weight, setWeight] = useState("");
+  const [range, setRange] = useState("30d");
+
+  const sorted = useMemo(() => [...entries].sort((a, b) => a.date.localeCompare(b.date)), [entries]);
+
+  const rangedSorted = useMemo(() => {
+    if (range === "all" || sorted.length === 0) return sorted;
+    const days = range === "7d" ? 6 : 29;
+    const lastDate = new Date(sorted[sorted.length - 1].date + "T00:00:00");
+    const cutoff = new Date(lastDate);
+    cutoff.setDate(lastDate.getDate() - days);
+    const cutoffStr = cutoff.toISOString().slice(0, 10);
+    return sorted.filter((e) => e.date >= cutoffStr);
+  }, [sorted, range]);
+
+  const chartData = rangedSorted.map((e) => ({ ...e, label: fmtDate(e.date) }));
+
+  const latest = sorted[sorted.length - 1];
+  const first = sorted[0];
+  const diff = latest && first ? (latest.weight - first.weight).toFixed(1) : null;
+
+  const addEntry = async () => {
+    const w = parseFloat(weight);
+    if (!date || isNaN(w)) return;
+    const next = [...entries.filter((e) => e.date !== date), { date, weight: w }];
+    await persist(next);
+    setWeight("");
+  };
+
+  const removeEntry = async (idx) => { await persist(entries.filter((_, i) => i !== idx)); };
+
+  const displayList = [...entries].sort((a, b) => b.date.localeCompare(a.date));
+  const existingDates = new Set(entries.map((e) => e.date));
+  const missing = CALENDAR_WEIGHT_IMPORT.filter((e) => !existingDates.has(e.date));
+
+  const importFromCalendar = async () => {
+    if (missing.length === 0) return;
+    const merged = [...entries.filter((e) => !missing.some((m) => m.date === e.date)), ...missing];
+    await persist(merged);
+  };
+
+  if (!loaded) return <div className="empty-state">불러오는 중…</div>;
+
+  return (
+    <div className="flex flex-col gap-4">
+      {missing.length > 0 && (
+        <div className="panel flex items-center gap-3 flex-wrap" style={{ padding: "12px 14px", background: "var(--teal-soft)", borderColor: "var(--teal)" }}>
+          <div style={{ flex: 1, minWidth: 180 }}>
+            <div className="ledger-display" style={{ fontWeight: 700, fontSize: 14 }}>구글 캘린더 체중 기록 발견</div>
+            <div className="ledger-mono" style={{ fontSize: 11.5, color: "var(--ink-soft)", marginTop: 2 }}>
+              {missing[0].date.slice(5).replace("-", ".")} ~ {missing[missing.length - 1].date.slice(5).replace("-", ".")} · {missing.length}건
+            </div>
+          </div>
+          <button className="add-btn" onClick={importFromCalendar}><Plus size={16} /> 가져오기</button>
+        </div>
+      )}
+      <div className="flex gap-3 flex-wrap">
+        <StatCard label="최근 체중" value={latest ? `${latest.weight} kg` : "—"} />
+        <StatCard label="전체 변화" value={diff !== null ? `${diff > 0 ? "+" : ""}${diff} kg` : "—"} accent={diff !== null ? (diff <= 0 ? "var(--teal)" : "var(--coral)") : undefined} />
+        <StatCard label="기록 수" value={`${entries.length}건`} />
+      </div>
+
+      {sorted.length >= 2 && (
+        <div className="panel" style={{ padding: "14px 10px 6px" }}>
+          <div className="flex justify-end gap-1 px-1" style={{ marginBottom: 4 }}>
+            {[{ key: "7d", label: "주간" }, { key: "30d", label: "월간" }, { key: "all", label: "전체" }].map((r) => (
+              <button key={r.key} className={`range-btn ${range === r.key ? "active" : ""}`} onClick={() => setRange(r.key)}>{r.label}</button>
+            ))}
+          </div>
+          <ResponsiveContainer width="100%" height={200}>
+            <LineChart data={chartData} margin={{ top: 6, right: 16, left: -18, bottom: 0 }}>
+              <CartesianGrid stroke="var(--paper-line)" vertical={false} />
+              <XAxis dataKey="label" tick={{ fontSize: 11, fontFamily: "IBM Plex Mono", fill: "var(--ink-soft)" }} axisLine={{ stroke: "var(--ink-soft)" }} tickLine={false} />
+              <YAxis tick={{ fontSize: 11, fontFamily: "IBM Plex Mono", fill: "var(--ink-soft)" }} axisLine={false} tickLine={false} domain={["dataMin - 1", "dataMax + 1"]} />
+              <Tooltip contentStyle={{ fontFamily: "IBM Plex Mono", fontSize: 12, border: "1.3px solid var(--ink)", borderRadius: 6, background: "#FFFFFF" }} labelStyle={{ color: "var(--ink)" }} formatter={(v) => [`${v} kg`, "체중"]} />
+              <Line type="monotone" dataKey="weight" stroke="var(--teal)" strokeWidth={2.3} dot={<WeightDot />} activeDot={{ r: 5 }} />
+            </LineChart>
+          </ResponsiveContainer>
+        </div>
+      )}
+
+      <div className="panel p-3">
+        <div className="flex gap-2 items-end flex-wrap">
+          <div style={{ flex: "1 1 130px" }}>
+            <label className="stat-label" style={{ display: "block", marginBottom: 4 }}>날짜</label>
+            <input type="date" className="field" value={date} onChange={(e) => setDate(e.target.value)} />
+          </div>
+          <div style={{ flex: "1 1 100px" }}>
+            <label className="stat-label" style={{ display: "block", marginBottom: 4 }}>체중 (kg)</label>
+            <input type="number" step="0.1" placeholder="예: 68.4" className="field" value={weight} onChange={(e) => setWeight(e.target.value)} onKeyDown={(e) => e.key === "Enter" && addEntry()} />
+          </div>
+          <button className="add-btn" onClick={addEntry} disabled={!weight}><Plus size={16} /> 기록</button>
+        </div>
+      </div>
+
+      <div className="panel p-3">
+        {displayList.length === 0 ? (
+          <div className="empty-state">아직 체중 기록이 없어요. 첫 기록을 남겨보세요.</div>
+        ) : (
+          displayList.map((e, i) => {
+            const originalIdx = entries.findIndex((x) => x.date === e.date);
+            return (
+              <div className="entry-row" key={e.date}>
+                <span className="idx">{String(displayList.length - i).padStart(2, "0")}</span>
+                <span className="ledger-mono" style={{ width: 60, color: "var(--ink-soft)", fontSize: 12.5 }}>{fmtDate(e.date)}</span>
+                <span className="ledger-mono" style={{ fontWeight: 600, fontSize: 14.5 }}>{e.weight} kg</span>
+                <div style={{ flex: 1 }} />
+                <button className="del-btn" onClick={() => removeEntry(originalIdx)}><Trash2 size={15} /></button>
+              </div>
+            );
+          })
+        )}
+      </div>
+    </div>
+  );
+}
+
+function DietTab() {
+  const [entries, persist, loaded] = useStoredList("diet-log");
+  const [date, setDate] = useState(todayStr());
+  const [meal, setMeal] = useState("아침");
+  const [desc, setDesc] = useState("");
+  const [cal, setCal] = useState("");
+
+  const addEntry = async () => {
+    if (!desc.trim()) return;
+    const entry = { id: Date.now(), date, meal, desc: desc.trim(), cal: cal ? parseInt(cal, 10) : null };
+    await persist([...entries, entry]);
+    setDesc(""); setCal("");
+  };
+
+  const removeEntry = async (id) => { await persist(entries.filter((e) => e.id !== id)); };
+
+  const grouped = useMemo(() => {
+    const byDate = {};
+    for (const e of entries) { (byDate[e.date] ||= []).push(e); }
+    return Object.entries(byDate).sort((a, b) => b[0].localeCompare(a[0]));
+  }, [entries]);
+
+  const todayTotal = entries.filter((e) => e.date === todayStr()).reduce((sum, e) => sum + (e.cal || 0), 0);
+
+  if (!loaded) return <div className="empty-state">불러오는 중…</div>;
+
+  return (
+    <div className="flex flex-col gap-4">
+      <div className="flex gap-3 flex-wrap">
+        <StatCard label="오늘 기록" value={`${entries.filter((e) => e.date === todayStr()).length}건`} />
+        <StatCard label="오늘 칼로리 합계" value={todayTotal ? `${todayTotal} kcal` : "—"} />
+      </div>
+
+      <div className="panel p-3">
+        <div className="flex gap-2 items-end flex-wrap mb-2">
+          <div style={{ flex: "1 1 130px" }}>
+            <label className="stat-label" style={{ display: "block", marginBottom: 4 }}>날짜</label>
+            <input type="date" className="field" value={date} onChange={(e) => setDate(e.target.value)} />
+          </div>
+          <div style={{ flex: "0 0 100px" }}>
+            <label className="stat-label" style={{ display: "block", marginBottom: 4 }}>끼니</label>
+            <select className="field" value={meal} onChange={(e) => setMeal(e.target.value)}>
+              {MEAL_OPTIONS.map((m) => <option key={m} value={m}>{m}</option>)}
+            </select>
+          </div>
+          <div style={{ flex: "0 0 90px" }}>
+            <label className="stat-label" style={{ display: "block", marginBottom: 4 }}>칼로리</label>
+            <input type="number" placeholder="선택" className="field" value={cal} onChange={(e) => setCal(e.target.value)} />
+          </div>
+        </div>
+        <div className="flex gap-2">
+          <input type="text" placeholder="무엇을 드셨나요? 예: 닭가슴살 샐러드" className="field" style={{ flex: 1 }} value={desc} onChange={(e) => setDesc(e.target.value)} onKeyDown={(e) => e.key === "Enter" && addEntry()} />
+          <button className="add-btn" onClick={addEntry} disabled={!desc.trim()}><Plus size={16} /> 기록</button>
+        </div>
+      </div>
+
+      <div className="panel p-3">
+        {grouped.length === 0 ? (
+          <div className="empty-state">아직 식단 기록이 없어요.</div>
+        ) : (
+          grouped.map(([d, items]) => (
+            <div key={d} style={{ marginBottom: 10 }}>
+              <div className="ledger-mono" style={{ fontSize: 12, color: "var(--ink-soft)", marginBottom: 2 }}>
+                {fmtDate(d)}{d === todayStr() ? " · 오늘" : ""}
+              </div>
+              {items.map((e) => {
+                const c = MEAL_COLOR[e.meal];
+                return (
+                  <div className="entry-row" key={e.id}>
+                    <span className="tag" style={{ background: c.bg, color: c.fg }}>{e.meal}</span>
+                    <span style={{ flex: 1, fontSize: 13.5 }}>{e.desc}</span>
+                    {e.cal ? <span className="ledger-mono" style={{ fontSize: 12.5, color: "var(--ink-soft)" }}>{e.cal} kcal</span> : null}
+                    <button className="del-btn" onClick={() => removeEntry(e.id)}><Trash2 size={15} /></button>
+                  </div>
+                );
+              })}
+            </div>
+          ))
+        )}
+      </div>
+    </div>
+  );
+}
+
+function ExerciseTab() {
+  const [entries, persist, loaded] = useStoredList("exercise-log");
+  const [date, setDate] = useState(todayStr());
+  const [type, setType] = useState("헬스장");
+  const [duration, setDuration] = useState("");
+  const [notes, setNotes] = useState("");
+
+  const addEntry = async () => {
+    if (!type.trim()) return;
+    const entry = { id: Date.now(), date, type: type.trim(), duration: duration ? parseInt(duration, 10) : null, notes: notes.trim() };
+    await persist([...entries, entry]);
+    setDuration(""); setNotes("");
+  };
+
+  const removeEntry = async (id) => { await persist(entries.filter((e) => e.id !== id)); };
+
+  const weekCount = useMemo(() => {
+    const now = new Date();
+    const weekAgo = new Date(now);
+    weekAgo.setDate(now.getDate() - 6);
+    return entries.filter((e) => {
+      const d = new Date(e.date + "T00:00:00");
+      return d >= weekAgo && d <= now;
+    }).length;
+  }, [entries]);
+
+  const sorted = [...entries].sort((a, b) => b.date.localeCompare(a.date) || b.id - a.id);
+
+  if (!loaded) return <div className="empty-state">불러오는 중…</div>;
+
+  return (
+    <div className="flex flex-col gap-4">
+      <div className="flex gap-3 flex-wrap">
+        <StatCard label="최근 7일 운동 횟수" value={`${weekCount}회`} accent={weekCount >= 5 ? "var(--teal)" : undefined} />
+        <StatCard label="총 기록" value={`${entries.length}회`} />
+      </div>
+
+      <div className="panel p-3">
+        <div className="flex gap-2 items-end flex-wrap mb-2">
+          <div style={{ flex: "1 1 130px" }}>
+            <label className="stat-label" style={{ display: "block", marginBottom: 4 }}>날짜</label>
+            <input type="date" className="field" value={date} onChange={(e) => setDate(e.target.value)} />
+          </div>
+          <div style={{ flex: "1 1 110px" }}>
+            <label className="stat-label" style={{ display: "block", marginBottom: 4 }}>종류</label>
+            <input type="text" className="field" value={type} onChange={(e) => setType(e.target.value)} />
+          </div>
+          <div style={{ flex: "0 0 90px" }}>
+            <label className="stat-label" style={{ display: "block", marginBottom: 4 }}>시간(분)</label>
+            <input type="number" className="field" value={duration} onChange={(e) => setDuration(e.target.value)} />
+          </div>
+        </div>
+        <div className="flex gap-2">
+          <input type="text" placeholder="메모 (예: 하체 운동, 스쿼트 5세트)" className="field" style={{ flex: 1 }} value={notes} onChange={(e) => setNotes(e.target.value)} onKeyDown={(e) => e.key === "Enter" && addEntry()} />
+          <button className="add-btn" onClick={addEntry} disabled={!type.trim()}><Plus size={16} /> 기록</button>
+        </div>
+      </div>
+
+      <div className="panel p-3">
+        {sorted.length === 0 ? (
+          <div className="empty-state">아직 운동 기록이 없어요.</div>
+        ) : (
+          sorted.map((e, i) => (
+            <div className="entry-row" key={e.id}>
+              <span className="idx">{String(sorted.length - i).padStart(2, "0")}</span>
+              <span className="ledger-mono" style={{ width: 50, color: "var(--ink-soft)", fontSize: 12.5 }}>{fmtDate(e.date)}</span>
+              <span className="tag" style={{ background: "var(--teal-soft)", color: "var(--teal)" }}>{e.type}</span>
+              {e.duration ? <span className="ledger-mono" style={{ fontSize: 12.5, color: "var(--ink-soft)" }}>{e.duration}분</span> : null}
+              <span style={{ flex: 1, fontSize: 13, color: "var(--ink-soft)" }}>{e.notes}</span>
+              <button className="del-btn" onClick={() => removeEntry(e.id)}><Trash2 size={15} /></button>
+            </div>
+          ))
+        )}
+      </div>
+    </div>
+  );
+}
+
+function App() {
+  const [tab, setTab] = useState("weight");
+  const tabs = [
+    { key: "weight", label: "체중", icon: "⚖️" },
+    { key: "diet", label: "식단", icon: "🍽️" },
+    { key: "exercise", label: "운동", icon: "🏋️" },
+  ];
+
+  return (
+    <div className="ledger-root">
+      <style>{FONTS_CSS}</style>
+      <div style={{ maxWidth: 640, margin: "0 auto", padding: "22px 16px 40px" }}>
+        <div style={{ marginBottom: 18 }}>
+          <div className="ledger-display" style={{ fontSize: 24, fontWeight: 700 }}>체중 · 식단 · 운동 기록부</div>
+          <div className="ledger-mono" style={{ fontSize: 12, color: "var(--ink-soft)", marginTop: 3 }}>매일의 기록이 쌓여 그래프가 됩니다</div>
+        </div>
+
+        <div className="flex gap-1" style={{ marginBottom: -1 }}>
+          {tabs.map((t) => (
+            <button key={t.key} className={`tab-btn flex items-center gap-1.5 ${tab === t.key ? "active" : ""}`} onClick={() => setTab(t.key)}>
+              <span>{t.icon}</span> {t.label}
+            </button>
+          ))}
+        </div>
+
+        <div style={{ minHeight: 4 }} />
+
+        <div>
+          {tab === "weight" && <WeightTab />}
+          {tab === "diet" && <DietTab />}
+          {tab === "exercise" && <ExerciseTab />}
+        </div>
+      </div>
+    </div>
+  );
+}
+
+const root = ReactDOM.createRoot(document.getElementById("root"));
+root.render(<App />);
+</script>
+</body>
+</html>
